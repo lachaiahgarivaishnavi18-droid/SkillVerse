@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:learning_app/data/app_content.dart';
 import 'package:learning_app/data/course_discovery.dart';
 import 'package:learning_app/data/course_models.dart';
+import 'package:learning_app/data/interview_questions.dart'
+    show interviewCategories;
 import 'package:learning_app/data/interview_roles.dart';
 import 'package:learning_app/data/lesson_guides.dart';
 import 'package:learning_app/data/project_briefs.dart';
@@ -198,13 +200,38 @@ void main() {
     for (final question in interviewQuestions) question.id: question,
   };
   final roleIds = <String, String>{};
+  final rolePrompts = <String>{};
+  final roleCounts = <(InterviewRole, String), int>{};
   for (final entry in roleInterviewQuestions) {
     final question = entry.question;
     unique(question.id, 'interview role/${entry.role.name}', roleIds);
+    if (!rolePrompts.add(question.question.trim().toLowerCase())) {
+      errors.add('${question.id}: duplicate role interview prompt');
+    }
+    final key = (entry.role, question.difficulty);
+    roleCounts.update(key, (count) => count + 1, ifAbsent: () => 1);
+    checkFields(question.id, {
+      'practical example': question.example ?? '',
+      'follow-up': entry.followUp,
+    });
+    if (!interviewCategories.contains(question.category)) {
+      errors.add('${question.id}: unknown category ${question.category}');
+    }
     if (!identical(bankById[question.id], question)) {
       errors.add(
         '${entry.role.name}: unknown or conflicting interview reference ${question.id}',
       );
+    }
+  }
+  for (final role in InterviewRole.values) {
+    for (final level in levels) {
+      final minimum = level == 'Advanced' ? 12 : 22;
+      final count = roleCounts[(role, level)] ?? 0;
+      if (count < minimum) {
+        errors.add(
+          '${role.label}: expected at least $minimum $level questions, found $count',
+        );
+      }
     }
   }
   return (

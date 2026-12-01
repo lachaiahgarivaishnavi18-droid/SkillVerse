@@ -29,7 +29,10 @@ class _MockInterviewTopicsPageState extends State<MockInterviewTopicsPage> {
   String get _selectedDifficulty =>
       _trackForSession == 'Fresher' ? 'Beginner' : _mode;
 
-  void _openCategory(String category, List<InterviewQuestion> pool) {
+  Future<void> _openCategory(
+    String category,
+    List<InterviewQuestion> pool,
+  ) async {
     final mode = _selectedDifficulty;
     final track = _trackForSession;
     final draft = widget.store.interviewDraft(
@@ -44,22 +47,83 @@ class _MockInterviewTopicsPageState extends State<MockInterviewTopicsPage> {
       for (final id in draft?.questionIds ?? const <String>[])
         ?remaining.remove(id),
     ];
-    _push(
-      context,
-      MockInterviewPage(
-        store: widget.store,
-        category: category,
-        mode: mode,
-        track: track,
-        resume: draft,
-        timed: _timed,
-        questions: [
-          ...restored,
-          ...remaining.values.where((q) => _matchesInterviewTrack(q, track)),
-          ...remaining.values.where((q) => !_matchesInterviewTrack(q, track)),
-        ],
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MockInterviewPage(
+          store: widget.store,
+          category: category,
+          mode: mode,
+          track: track,
+          resume: draft,
+          timed: _timed,
+          questions: [
+            ...restored,
+            ...remaining.values.where((q) => _matchesInterviewTrack(q, track)),
+            ...remaining.values.where((q) => !_matchesInterviewTrack(q, track)),
+          ],
+        ),
       ),
     );
+    if (mounted && !widget.companyPractice) setState(() {});
+  }
+
+  Iterable<Widget> _roleTiles() sync* {
+    final attempted = <String>{};
+    final completed = <String>{};
+
+    void recordResponses(Map<String, InterviewResponse> responses) {
+      for (final entry in responses.entries) {
+        if (entry.value.text.trim().isEmpty) continue;
+        attempted.add(entry.key);
+        if (entry.value.correct != null) completed.add(entry.key);
+      }
+    }
+
+    final store = widget.store;
+    for (final attempt in store.interviewAttempts) {
+      recordResponses(attempt.responses);
+    }
+    for (final role in InterviewRole.values) {
+      final pool = roleQuestionsFor(role, _selectedDifficulty);
+      final allQuestions = [
+        for (final difficulty in _interviewModes)
+          ...roleQuestionsFor(role, difficulty),
+      ];
+      for (final difficulty in _interviewModes) {
+        for (final timed in [true, false]) {
+          final draft = store.interviewDraft(
+            role.label,
+            difficulty,
+            _trackForSession,
+            timed: timed,
+          );
+          if (draft == null) continue;
+          recordResponses(draft.responses);
+          for (final answers in [draft.answers, draft.previousAnswers]) {
+            attempted.addAll(
+              answers.entries
+                  .where((entry) => entry.value.trim().isNotEmpty)
+                  .map((entry) => entry.key),
+            );
+          }
+        }
+      }
+      final attemptCount = allQuestions
+          .where((question) => attempted.contains(question.id))
+          .length;
+      final completionCount = allQuestions
+          .where((question) => completed.contains(question.id))
+          .length;
+      yield _FeatureTile(
+        icon: Icons.work_outline,
+        title: role.label,
+        subtitle:
+            '${pool.length} ${_selectedDifficulty.toLowerCase()} questions\n'
+            '$attemptCount of ${allQuestions.length} attempted · '
+            '$completionCount of ${allQuestions.length} completed',
+        onTap: () => _openCategory(role.label, pool),
+      );
+    }
   }
 
   @override
@@ -125,19 +189,7 @@ class _MockInterviewTopicsPageState extends State<MockInterviewTopicsPage> {
           ExpansionTile(
             tilePadding: EdgeInsets.zero,
             title: const Text('Role-based sets'),
-            children: [
-              for (final role in InterviewRole.values)
-                _FeatureTile(
-                  icon: Icons.work_outline,
-                  title: role.label,
-                  subtitle:
-                      '${roleQuestionsFor(role, _selectedDifficulty).length} ${_selectedDifficulty.toLowerCase()} questions',
-                  onTap: () => _openCategory(
-                    role.label,
-                    roleQuestionsFor(role, _selectedDifficulty),
-                  ),
-                ),
-            ],
+            children: _roleTiles().toList(),
           ),
         const Padding(
           padding: EdgeInsets.symmetric(vertical: 12),

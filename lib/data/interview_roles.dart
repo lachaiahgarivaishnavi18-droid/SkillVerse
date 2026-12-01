@@ -1,5 +1,7 @@
 import 'interview_questions.dart';
 
+part 'interview_roles_expansion.dart';
+
 enum InterviewRole {
   pythonDeveloper('Python Developer'),
   dataAnalyst('Data Analyst'),
@@ -28,6 +30,8 @@ class RoleInterviewQuestion {
 
 final roleInterviewQuestions = List<RoleInterviewQuestion>.unmodifiable([
   for (final entry in _roleRows.entries)
+    for (final row in entry.value.trim().split('\n')) _parse(entry.key, row),
+  for (final entry in _expandedRoleRows.entries)
     for (final row in entry.value.trim().split('\n')) _parse(entry.key, row),
 ]);
 
@@ -90,6 +94,7 @@ RoleInterviewQuestion _parse(InterviewRole role, String row) {
     example,
     concepts,
     followUp,
+    ...code,
   ] = row.split(
     ' | ',
   );
@@ -104,6 +109,7 @@ RoleInterviewQuestion _parse(InterviewRole role, String row) {
       answer: answer,
       explanation: 'Apply the approach to the concrete case and explain the trade-off or failure mode.',
       example: example,
+      code: code.isEmpty ? null : code.single.replaceAll(r'\n', '\n'),
     ),
     concepts: [
       for (final part in concepts.split('; '))
