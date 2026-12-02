@@ -14,7 +14,7 @@ The Phase 10 candidate is Skillverse **1.0.0, build 2** with Android package ID 
 
 - Use an existing local or cached account session to browse bundled courses, read lessons, practice, take quizzes, and draft interviews.
 - Learning progress, reading position, bookmarked questions, attempts, written responses, projects, goals, and certificate records stay on the current device.
-- On builds with Supabase configured, signing in, creating an account, updating the cloud profile, and fetching live rankings require a connection. Scoring submissions can queue offline and sync when another result is submitted or the leaderboard opens.
+- On builds with the SkillVerse API configured, signing in, creating an account, updating the cloud profile, and fetching live rankings require a connection. Scoring submissions can queue offline and sync when another result is submitted or the leaderboard opens.
 - Android can generate certificate PDFs locally. The destination or app you choose to share with may require a connection.
 
 ## Feedback and data
@@ -23,9 +23,9 @@ Use **Profile → Feedback and privacy** for app bugs, first-lesson observations
 
 After the first saved lesson completion, the completion message offers a one-time, optional feedback action. There is no background event collection, automatic report delivery, or feedback server. Diagnostics are off by default and require explicit confirmation. While enabled they keep account-scoped counts of Flutter framework and unhandled Dart errors on the device. They contain no stack traces, exception messages, routing history, credentials, or written learning content. Turning diagnostics off clears the counts. They cannot measure native crashes, operating-system kills, or errors before Flutter starts.
 
-Cloud builds sync Supabase account details and profile names. For scoring, the app submits question IDs with selected multiple-choice indexes or reviewed written-interview completion indicators. The full result history and written text remain local. The server calculates points and ranks. Rankings show names and scores without email addresses.
+Cloud builds use Firebase Authentication for accounts. Firestore stores profile names, lesson completions, course reset dates, and scoring records. For scoring, the app submits question IDs with selected multiple-choice indexes or reviewed written-interview completion indicators. The full result history and written text remain local. The server calculates points and ranks. Rankings show names and scores without email addresses.
 
-Signing out ends the local session. Account-scoped drafts, history, and pending scoring submissions remain for the next sign-in on the same device. Clearing app storage in Android Settings removes all local Skillverse accounts and progress on that device. Android backup rules exclude Skillverse shared preferences. Exported documents, copied reports, and information already shared with a recipient have separate lifetimes. A Skillverse administrator must delete a Supabase account to remove its linked profile and leaderboard data. Cloud deletion does not remove copies already stored on learners' devices.
+Signing out ends the local session. Account-scoped drafts, history, and pending scoring submissions remain for the next sign-in on the same device. Clearing app storage in Android Settings removes all local Skillverse accounts and progress on that device. Android backup rules exclude Skillverse shared preferences. Exported documents, copied reports, and information already shared with a recipient have separate lifetimes. A SkillVerse administrator handles deletion of cloud accounts and their associated Firestore records. Cloud deletion does not remove copies already stored on learners' devices.
 
 ## Setup and build
 
@@ -46,20 +46,19 @@ The release APK is written to `build/app/outputs/flutter-apk/app-release.apk`. T
 
 If `android/key.properties` exists, Gradle uses the release keystore it points to. Provide `storeFile`, `storePassword`, `keyAlias`, and `keyPassword` in that local file. Use an absolute keystore path or a path relative to `android/`. Keep the keystore and properties file outside source control and away from APK handoffs. When the file is absent, Gradle uses the existing debug signer for private APK testing. Configure a controlled release signer before any public distribution and verify upgrade compatibility before changing the signing identity.
 
-### Supabase configuration
+### Firebase and Cloudflare configuration
 
-Use the existing project for a shared beta across devices.
+The connected Android build uses the Firebase project in `android/app/google-services.json`. The Firestore rules grant signed-in users read access to their own profiles and quiz receipts. Cloudflare Workers validates Firebase ID tokens and controls all score writes. Firebase stays on Spark.
 
-1. Enable the Email provider. The configured project permits signup without verifying email ownership. If you enable email confirmation, configure SMTP and allow the redirect `com.learningapp.learningapp://auth/confirmed`.
-2. Apply unapplied files in `supabase/migrations` in filename order. The scoring catalog migration is required for real assessment and quiz credit. After changing question IDs or answers, regenerate the catalog with `dart run tool/export_leaderboard_catalog.dart` and apply the SQL as a new migration.
-3. Save an ignored local config file at `supabase/.temp/skillverse-app.json` with the keys `SUPABASE_URL` (the project's HTTPS URL) and `SUPABASE_PUBLISHABLE_KEY` (the project's `sb_publishable_` key). These are public client settings and are included in the connected APK. Keep privileged keys, database passwords, and personal access tokens out of this file and out of the app.
+Deploy the Firestore rules and the Worker using the authenticated Firebase and Wrangler CLIs. The Worker reads the matching Google service account from its encrypted `FIRESTORE_SERVICE_ACCOUNT` secret. The account needs Firestore data access. Keep the private key out of Flutter, source control, and logs.
 
 ```sh
-flutter build apk --release --dart-define-from-file=supabase/.temp/skillverse-app.json
+firebase deploy --project skillverse-79ee1 --only auth,firestore:rules,firestore:indexes
+node --test worker/index.test.mjs
+wrangler deploy --config worker/wrangler.jsonc
+flutter build apk --release --dart-define-from-file=config/production.android.json
 ```
 
-To test local accounts without any backend, omit the define file and leave both settings unset. Live rankings then show an unavailable message. Supply both client settings for a connected build.
+Global rankings cover all time. Weekly rankings start Monday at midnight UTC and monthly rankings start on the first day at midnight UTC. The Worker awards one point per credited question and source, and retries cannot award duplicate points. Cloud accounts sign in with Firebase email and password. The offline build uses local accounts when the API URL is omitted.
 
-All devices participating in a shared leaderboard must use the same project. Local accounts and progress do not migrate into Supabase. Global is all-time, Weekly starts Monday at midnight UTC, and Monthly starts at midnight UTC on the first day. Deferred credits count when the server awards them. The same credited question and source earn points once.
-
-See [tester release notes](docs/tester-release-notes.md) for verification instructions, beta exit criteria, and known limitations.
+The Worker catalog uses answer keys from the existing historical SQL snapshots. Run `node tool/export_worker_catalog.mjs` after updating those snapshots. The Android app does not use the historical database at runtime.

@@ -272,7 +272,7 @@ class _FeedbackPage extends StatelessWidget {
           const ListTile(
             title: Text('Synced on cloud builds'),
             subtitle: Text(
-              'Supabase stores cloud account details and the profile name. Completed scoring submissions use question IDs, selected quiz options, and reviewed interview completion indicators to award points. Rankings show names and points. Written interview responses stay on this device.',
+              'Firebase stores cloud account details and the profile name. Completed scoring submissions use question IDs, selected quiz options, and reviewed interview completion indicators to award points. Rankings show names and points. Written interview responses stay on this device.',
             ),
           ),
           const ListTile(

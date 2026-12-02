@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:learning_app/data/interview_attempt.dart';
 import 'package:learning_app/services/app_store.dart';
@@ -7,7 +5,6 @@ import 'package:learning_app/main.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:learning_app/services/skillverse_cloud.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -50,14 +47,12 @@ void main() {
       await firstStore.saveModuleQuizPoints({'module-id': 1});
       await expectLater(firstStore.syncLeaderboardResults(), throwsStateError);
       firstStore.dispose();
-      await firstBackend.client.dispose();
 
       final otherBackend = await _Backend.withSession('other');
       final otherStore = await AppStore.create(cloud: otherBackend);
       await otherStore.syncLeaderboardResults();
       expect(otherBackend.submissions, isEmpty);
       otherStore.dispose();
-      await otherBackend.client.dispose();
 
       final backend = await _Backend.withSession('first');
       final store = await AppStore.create(cloud: backend);
@@ -85,7 +80,6 @@ void main() {
       await store.syncLeaderboardResults();
       expect(backend.submissions, hasLength(3));
       store.dispose();
-      await backend.client.dispose();
     },
   );
 
@@ -137,48 +131,57 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       store.dispose();
       await tester.pump();
-      await tester.runAsync(backend.client.dispose);
     },
   );
+  testWidgets('zero-point profiles show an empty leaderboard', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final backend = (await tester.runAsync(
+      () => _Backend.withSession('first'),
+    ))!;
+    backend.entries = const [
+      LeaderboardEntry(name: 'Test account', points: 0, rank: 1, isYou: true),
+    ];
+    final store = await AppStore.create(cloud: backend);
+    await tester.pumpWidget(MaterialApp(home: LeaderboardPage(store: store)));
+    await tester.pumpAndSettle();
+    expect(find.text('No rankings yet'), findsOneWidget);
+    expect(find.text('0 pts'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    store.dispose();
+    await tester.pump();
+  });
 }
 
 class _Backend implements SkillverseCloud {
-  _Backend(this.client);
+  _Backend(this.currentAccount);
 
   @override
-  final SupabaseClient client;
+  final CloudAccount currentAccount;
+
+  @override
+  Stream<CloudAccount?> get accountChanges => const Stream.empty();
   bool offline = false;
   bool rankingsOffline = false;
   final periods = <String>[];
+  List<LeaderboardEntry> entries = const [
+    LeaderboardEntry(name: 'Test account', points: 4, rank: 2, isYou: true),
+  ];
 
   @override
   Future<List<LeaderboardEntry>> leaderboard(String period) async {
     periods.add(period);
     if (rankingsOffline) throw StateError('offline');
-    return const [
-      LeaderboardEntry(name: 'Test account', points: 4, rank: 2, isYou: true),
-    ];
+    return entries;
   }
 
   final submissions = <(String, String, Map<String, dynamic>)>[];
 
-  static Future<_Backend> withSession(String id) async {
-    final backend = _Backend(
-      SupabaseClient(
-        'https://example.invalid',
-        'test-key',
-        authOptions: const AuthClientOptions(autoRefreshToken: false),
-      ),
-    );
-    await backend.client.auth.setInitialSession(
-      jsonEncode({
-        'access_token': 'test-token',
-        'token_type': 'bearer',
-        'user': {'id': id, 'email': '$id@example.invalid'},
-      }),
-    );
-    return backend;
-  }
+  static Future<_Backend> withSession(String id) async => _Backend((
+    id: id,
+    email: '$id@example.invalid',
+    fullName: 'Test account',
+  ));
 
   @override
   Future<void> submitResult(

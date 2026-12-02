@@ -5,7 +5,6 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'skillverse_cloud.dart';
 
@@ -276,9 +275,8 @@ class AppStore extends ChangeNotifier {
   AppStore._(this._preferences, this.cloud) {
     _accounts = _readJsonList('auth_accounts', AuthAccount.fromJson);
     if (cloud case final backend?) {
-      _applyCloudSession(backend.client.auth.currentUser);
-      _authSubscription = backend.client.auth.onAuthStateChange.listen((event) {
-        final user = event.session?.user;
+      _applyCloudSession(backend.currentAccount);
+      _authSubscription = backend.accountChanges.listen((user) {
         if (user == null || user.id == currentUserId) {
           _applyCloudSession(user);
         }
@@ -300,16 +298,16 @@ class AppStore extends ChangeNotifier {
   AuthAccount? _currentAccount;
 
   final SkillverseCloud? cloud;
-  StreamSubscription<AuthState>? _authSubscription;
+  StreamSubscription<CloudAccount?>? _authSubscription;
+  bool _disposed = false;
 
-  void _applyCloudSession(User? user) {
+  void _applyCloudSession(CloudAccount? user) {
     final email = user?.email;
     _currentAccount = user == null || email == null
         ? null
         : AuthAccount(
             cloudId: user.id,
-            fullName:
-                (user.userMetadata?['full_name'] as String?)?.trim() ?? '',
+            fullName: user.fullName.trim(),
             email: email,
             mobile: '',
             passwordHash: '',
@@ -319,6 +317,7 @@ class AppStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     unawaited(_authSubscription?.cancel());
     super.dispose();
   }
@@ -331,6 +330,7 @@ class AppStore extends ChangeNotifier {
     for (final course in courses) {
       await store._issueCertificate(course);
     }
+    unawaited(store._syncCloudProgress());
     return store;
   }
 
@@ -689,6 +689,107 @@ class AppStore extends ChangeNotifier {
     return value == null ? null : DateTime.tryParse(value);
   }
 
+  final _progressSync = <String, Future<void>>{};
+
+  Future<void> _syncCloudProgress() async {
+    final backend = cloud;
+    final owner = currentUserId;
+    if (backend == null || owner == null || _disposed) return;
+    final previous = _progressSync[owner];
+    final next = () async {
+      if (previous != null) await previous;
+      if (_disposed || currentUserId != owner) return;
+      try {
+        final local = <String, int>{};
+        for (final lesson in _datedLessons) {
+          final key = 'lesson:${lesson.lessonId}';
+          final timestamp = lesson.completedAt.millisecondsSinceEpoch;
+          if (timestamp > (local[key] ?? -1)) local[key] = timestamp;
+        }
+        for (final course in courses) {
+          final reset = _courseReset(course.id);
+          if (reset != null) {
+            local['reset:${course.id}'] = reset.millisecondsSinceEpoch;
+          }
+        }
+        final remote = await backend.syncProgress(owner, local);
+        if (_disposed || currentUserId != owner) return;
+        final lessons = <String, LessonCompletion>{};
+        for (final lesson in _datedLessons) {
+          if (lessons[lesson.lessonId]?.completedAt.isAfter(
+                lesson.completedAt,
+              ) !=
+              true) {
+            lessons[lesson.lessonId] = lesson;
+          }
+        }
+        var lessonsChanged = false;
+        var resetsChanged = false;
+        for (final entry in remote.entries) {
+          if (_disposed || currentUserId != owner) return;
+          final date = DateTime.fromMillisecondsSinceEpoch(
+            entry.value,
+            isUtc: true,
+          );
+          if (entry.key.startsWith('lesson:')) {
+            final id = entry.key.substring('lesson:'.length);
+            final current = lessons[id]?.completedAt;
+            if (_lessonsById.containsKey(id) &&
+                (current == null || date.isAfter(current))) {
+              lessons[id] = LessonCompletion(id, date);
+              lessonsChanged = true;
+            }
+          } else if (entry.key.startsWith('reset:')) {
+            final id = entry.key.substring('reset:'.length);
+            final current = _courseReset(id);
+            if (courses.any((course) => course.id == id) &&
+                (current == null || date.isAfter(current))) {
+              final key = _accountKey('course_reset.$id', owner);
+              await _write(
+                key,
+                () => _preferences.setString(key, date.toIso8601String()),
+              );
+              resetsChanged = true;
+            }
+          }
+        }
+        if (_disposed || currentUserId != owner) return;
+        if (lessonsChanged) {
+          final key = _accountKey('lesson_completions', owner);
+          // Preserve completions written while the cloud request was in flight.
+          for (final lesson in _datedLessons) {
+            if (lessons[lesson.lessonId]?.completedAt.isAfter(
+                  lesson.completedAt,
+                ) !=
+                true) {
+              lessons[lesson.lessonId] = lesson;
+            }
+          }
+          await _write(
+            key,
+            () => _preferences.setString(
+              key,
+              jsonEncode(lessons.values.toList()),
+            ),
+          );
+        }
+        if (!_disposed &&
+            currentUserId == owner &&
+            (lessonsChanged || resetsChanged)) {
+          notifyListeners();
+        }
+      } catch (_) {
+        // Local progress stays available, and the next session or edit retries.
+      }
+    }();
+    _progressSync[owner] = next;
+    try {
+      await next;
+    } finally {
+      if (identical(_progressSync[owner], next)) _progressSync.remove(owner);
+    }
+  }
+
   bool _isCurrentCourseRecord(String courseId, DateTime? date) {
     final reset = _courseReset(courseId);
     return reset == null || (date != null && date.isAfter(reset));
@@ -804,6 +905,7 @@ class AppStore extends ChangeNotifier {
     final reset = DateTime.now().toUtc().toIso8601String();
     await _write(key, () => _preferences.setString(key, reset));
     notifyListeners();
+    unawaited(_syncCloudProgress());
   }
 
   List<TestAttempt> get attempts {
@@ -886,7 +988,7 @@ class AppStore extends ChangeNotifier {
     return null;
   }
 
-  Future<bool> signUp({
+  Future<void> signUp({
     required String fullName,
     required String email,
     required String mobile,
@@ -929,7 +1031,6 @@ class AppStore extends ChangeNotifier {
     );
     _accounts = [account, ..._accounts];
     await _persistAccounts();
-    return false;
   }
 
   Future<void> signIn({
@@ -944,6 +1045,7 @@ class AppStore extends ChangeNotifier {
       _applyCloudSession(
         await backend.signIn(trimmedEmail, password, rememberMe),
       );
+      unawaited(_syncCloudProgress());
       return;
     }
     final account = _accountForEmail(trimmedEmail);
@@ -1009,7 +1111,7 @@ class AppStore extends ChangeNotifier {
 
   Future<void> logout() async {
     if (cloud case final backend?) {
-      await backend.client.auth.signOut(scope: SignOutScope.local);
+      await backend.signOut();
       _applyCloudSession(null);
       return;
     }
@@ -1304,6 +1406,7 @@ class AppStore extends ChangeNotifier {
       await _issueCertificate(course, completionTime: completedAt);
     }
     notifyListeners();
+    unawaited(_syncCloudProgress());
   }
 
   Future<void> markCourseAssessmentPassed(String courseId) async {
@@ -1364,10 +1467,9 @@ class AppStore extends ChangeNotifier {
       throw ArgumentError('Use at most 120 characters for your full name.');
     }
     if (cloud case final backend?) {
-      final response = await backend.client.auth.updateUser(
-        UserAttributes(data: {'full_name': trimmedName}),
-      );
-      if (response.user?.id == currentUserId) _applyCloudSession(response.user);
+      final user = await backend.updateDisplayName(trimmedName);
+      if (user?.id == currentUserId) _applyCloudSession(user);
+      unawaited(_syncCloudProgress());
       return;
     }
     final key = _sessionKey('display_name');

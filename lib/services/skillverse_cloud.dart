@@ -1,57 +1,79 @@
-import 'package:flutter/foundation.dart';
+import 'dart:convert';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+
+typedef CloudAccount = ({String id, String email, String fullName});
 
 class SkillverseCloud {
-  SkillverseCloud._(this.client, this._storage);
+  SkillverseCloud._(this._auth, this._preferences, this._endpoint);
 
-  final SupabaseClient client;
-  final _SessionStorage _storage;
+  final FirebaseAuth _auth;
+  final SharedPreferences _preferences;
+  final Uri _endpoint;
+  static const _rememberKey = 'skillverse.firebase.remember';
 
   static Future<SkillverseCloud?> initialize() async {
-    const url = String.fromEnvironment('SUPABASE_URL');
-    const key = String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY');
-    if (url.isEmpty && key.isEmpty) return null;
-    if (Uri.tryParse(url)?.scheme != 'https' ||
-        !key.startsWith('sb_publishable_')) {
-      throw StateError('Configure an HTTPS Supabase URL and publishable key.');
+    const endpoint = String.fromEnvironment('SKILLVERSE_API_URL');
+    if (endpoint.isEmpty) return null;
+    final uri = Uri.parse(endpoint);
+    if (uri.scheme != 'https' || uri.host.isEmpty) {
+      throw StateError('Configure an HTTPS SkillVerse API URL.');
     }
-    final storage = _SessionStorage(url);
-    final supabase = await Supabase.initialize(
-      url: url,
-      publishableKey: key,
-      authOptions: FlutterAuthClientOptions(
-        localStorage: storage,
-        detectSessionInUri: false,
-      ),
-    );
-    return SkillverseCloud._(supabase.client, storage);
+    await Firebase.initializeApp();
+    final auth = FirebaseAuth.instance;
+    final preferences = await SharedPreferences.getInstance();
+    if (preferences.getBool(_rememberKey) != true) await auth.signOut();
+    return SkillverseCloud._(auth, preferences, uri);
   }
 
-  Future<bool> signUp(String name, String email, String password) async {
-    _storage.remember = false;
-    final response = await client.auth.signUp(
-      email: email,
-      password: password,
-      data: {'full_name': name},
-      emailRedirectTo:
-          !kIsWeb && defaultTargetPlatform == TargetPlatform.android
-          ? 'com.learningapp.learningapp://auth/confirmed'
-          : null,
-    );
-    final requiresConfirmation = response.session == null;
-    if (!requiresConfirmation) {
-      await client.auth.signOut(scope: SignOutScope.local);
-    }
-    return requiresConfirmation;
+  CloudAccount? _account(User? user) {
+    final email = user?.email;
+    if (user == null || email == null) return null;
+    return (id: user.uid, email: email, fullName: user.displayName ?? '');
   }
 
-  Future<User?> signIn(String email, String password, bool remember) async {
-    _storage.remember = remember;
-    return (await client.auth.signInWithPassword(
+  CloudAccount? get currentAccount => _account(_auth.currentUser);
+
+  Stream<CloudAccount?> get accountChanges =>
+      _auth.authStateChanges().map(_account);
+
+  Future<void> signUp(String name, String email, String password) async {
+    await _preferences.setBool(_rememberKey, false);
+    final credential = await _auth.createUserWithEmailAndPassword(
       email: email,
       password: password,
-    )).user;
+    );
+    try {
+      await credential.user!.updateDisplayName(name);
+    } finally {
+      await _auth.signOut();
+    }
+  }
+
+  Future<CloudAccount> signIn(
+    String email,
+    String password,
+    bool remember,
+  ) async {
+    await _preferences.setBool(_rememberKey, remember);
+    final credential = await _auth.signInWithEmailAndPassword(
+      email: email,
+      password: password,
+    );
+    final account = _account(credential.user);
+    if (account == null) {
+      await signOut();
+      throw FirebaseAuthException(code: 'invalid-credential');
+    }
+    return account;
+  }
+
+  Future<void> signOut() async {
+    await _preferences.setBool(_rememberKey, false);
+    await _auth.signOut();
   }
 
   Future<void> changePassword(
@@ -59,15 +81,50 @@ class SkillverseCloud {
     String oldPassword,
     String password,
   ) async {
-    _storage.remember = false;
-    await client.auth.signInWithPassword(email: email, password: oldPassword);
+    final credential = await _auth.signInWithEmailAndPassword(
+      email: email,
+      password: oldPassword,
+    );
     try {
-      await client.auth.updateUser(
-        UserAttributes(password: password, currentPassword: oldPassword),
-      );
+      await credential.user!.updatePassword(password);
     } finally {
-      await client.auth.signOut(scope: SignOutScope.local);
+      await signOut();
     }
+  }
+
+  Future<CloudAccount?> updateDisplayName(String name) async {
+    final user = _auth.currentUser!;
+    await user.updateDisplayName(name);
+    await user.getIdToken(true);
+    return _account(_auth.currentUser);
+  }
+
+  Future<Object?> _call(
+    String path, {
+    Map<String, String>? query,
+    Map<String, Object?>? body,
+    String? expectedUser,
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null || (expectedUser != null && user.uid != expectedUser)) {
+      throw StateError('The active account changed.');
+    }
+    final token = await user.getIdToken();
+    final uri = _endpoint.resolve(path).replace(queryParameters: query);
+    final headers = {'Authorization': 'Bearer $token'};
+    final response =
+        await (body == null
+                ? http.get(uri, headers: headers)
+                : http.post(
+                    uri,
+                    headers: {...headers, 'Content-Type': 'application/json'},
+                    body: jsonEncode(body),
+                  ))
+            .timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw StateError('SkillVerse API returned HTTP ${response.statusCode}.');
+    }
+    return jsonDecode(response.body);
   }
 
   Future<void> submitResult(
@@ -75,25 +132,27 @@ class SkillverseCloud {
     String source,
     Map<String, dynamic> answers,
   ) async {
-    await client
-        .rpc<void>(
-          'skillverse_submit_result',
-          params: {
-            'expected_user': ownerId,
-            'result_source': source,
-            'answers': answers,
-          },
-        )
-        .timeout(const Duration(seconds: 12));
+    await _call(
+      '/v1/results',
+      expectedUser: ownerId,
+      body: {'source': source, 'answers': answers},
+    );
+  }
+
+  Future<Map<String, int>> syncProgress(
+    String ownerId,
+    Map<String, int> entries,
+  ) async {
+    final result = await _call(
+      '/v1/progress',
+      body: {'entries': entries},
+      expectedUser: ownerId,
+    );
+    return Map<String, int>.from(result as Map);
   }
 
   Future<List<LeaderboardEntry>> leaderboard(String period) async {
-    final rows = await client
-        .rpc<List<dynamic>>(
-          'skillverse_leaderboard',
-          params: {'requested_period': period},
-        )
-        .timeout(const Duration(seconds: 12));
+    final rows = await _call('/v1/rankings', query: {'period': period}) as List;
     return rows.map((row) {
       final json = row as Map<String, dynamic>;
       return LeaderboardEntry(
@@ -118,35 +177,4 @@ class LeaderboardEntry {
   final int points;
   final int? rank;
   final bool isYou;
-}
-
-class _SessionStorage extends LocalStorage {
-  _SessionStorage(String url) : _key = 'skillverse.cloud.session.$url';
-
-  final String _key;
-  late final SharedPreferences _prefs;
-  bool remember = false;
-
-  @override
-  Future<void> initialize() async {
-    _prefs = await SharedPreferences.getInstance();
-    remember = _prefs.containsKey(_key);
-  }
-
-  @override
-  Future<bool> hasAccessToken() async => remember && _prefs.containsKey(_key);
-
-  @override
-  Future<String?> accessToken() async =>
-      remember ? _prefs.getString(_key) : null;
-
-  @override
-  Future<void> removePersistedSession() async {
-    await _prefs.remove(_key);
-  }
-
-  @override
-  Future<void> persistSession(String value) async {
-    if (remember) await _prefs.setString(_key, value);
-  }
 }

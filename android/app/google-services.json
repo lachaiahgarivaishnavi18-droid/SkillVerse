@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "710735604557",
+    "project_id": "skillverse-79ee1",
+    "storage_bucket": "skillverse-79ee1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:710735604557:android:1b777ead1613066deca504",
+        "android_client_info": {
+          "package_name": "com.learningapp.learning_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDUvfn1wV2AOb0ZdmTZl2KINWlrW57XTYU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

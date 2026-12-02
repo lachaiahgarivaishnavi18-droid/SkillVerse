@@ -1,0 +1,8 @@
+{
+  "name": "skillverse-api",
+  "main": "index.mjs",
+  "compatibility_date": "2026-11-18",
+  "vars": {
+    "FIREBASE_PROJECT_ID": "skillverse-79ee1"
+  }
+}

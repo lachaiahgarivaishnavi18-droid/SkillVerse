@@ -5,11 +5,12 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show debugPrint, defaultTargetPlatform, kDebugMode, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:supabase_flutter/supabase_flutter.dart' show AuthException;
+import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuthException;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:pdf/widgets.dart' as pw;
 
@@ -343,19 +344,13 @@ class _AuthLandingPageState extends State<AuthLandingPage> {
                       else
                         SignUpForm(
                           store: widget.store,
-                          onRegistered: (email, requiresConfirmation) {
+                          onRegistered: (email) {
                             setState(() {
                               _registeredEmail = email;
                               _showSignIn = true;
                             });
                             ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  requiresConfirmation
-                                      ? 'Check your email for a confirmation link, then sign in.'
-                                      : 'Account created. Sign in to continue.',
-                                ),
-                              ),
+                              const SnackBar(content: Text('Account created. Sign in to continue.')),
                             );
                           },
                         ),
@@ -505,13 +500,14 @@ class _SignInFormState extends State<SignInForm> {
       return;
     }
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    final email = _emailController.text.trim();
     setState(() {
       _isSubmitting = true;
       _signInError = null;
     });
     try {
       await widget.store.signIn(
-        email: _emailController.text,
+        email: email,
         password: _passwordController.text,
         rememberMe: _rememberMe,
       );
@@ -525,12 +521,12 @@ class _SignInFormState extends State<SignInForm> {
       }
     } catch (error) {
       if (!mounted) return;
-      setState(
-        () => _signInError = _authMessage(
+      setState(() {
+        _signInError = _authMessage(
           error,
           'Could not sign in. Check your details and try again.',
-        ),
-      );
+        );
+      });
     } finally {
       if (mounted) setState(() => _isSubmitting = false);
     }
@@ -616,7 +612,7 @@ class SignUpForm extends StatefulWidget {
     required this.onRegistered,
   });
 
-  final void Function(String email, bool requiresConfirmation) onRegistered;
+  final ValueChanged<String> onRegistered;
 
   final AppStore store;
 
@@ -763,7 +759,7 @@ class _SignUpFormState extends State<SignUpForm> {
     }
     setState(() => _isSubmitting = true);
     try {
-      final requiresConfirmation = await widget.store.signUp(
+      await widget.store.signUp(
         fullName: _nameController.text,
         email: _emailController.text,
         mobile: _mobileController.text,
@@ -771,7 +767,7 @@ class _SignUpFormState extends State<SignUpForm> {
         confirmPassword: _confirmController.text,
       );
       if (mounted) {
-        widget.onRegistered(_emailController.text.trim(), requiresConfirmation);
+        widget.onRegistered(_emailController.text.trim());
       }
     } catch (error) {
       if (!mounted) return;
@@ -3688,7 +3684,15 @@ class _LeaderboardTabState extends State<_LeaderboardTab> {
     if (widget.store.currentUserId != owner) {
       return (entries: const <LeaderboardEntry>[], pendingSync: false);
     }
-    final entries = await backend.leaderboard(widget.period);
+    final List<LeaderboardEntry> entries;
+    try {
+      entries = await backend.leaderboard(widget.period);
+    } catch (error, stack) {
+      if (kDebugMode) {
+        debugPrint('Rankings request failed (${widget.period}): $error\n$stack');
+      }
+      rethrow;
+    }
     return (
       entries: widget.store.currentUserId == owner
           ? entries
@@ -3747,13 +3751,19 @@ class _LeaderboardTabState extends State<_LeaderboardTab> {
           );
         }
         final (:entries, :pendingSync) = snapshot.requireData;
-        if (entries.isEmpty && !pendingSync) {
-          return const Center(
+        final hasScores = entries.any((entry) => entry.points > 0);
+        if (!hasScores && !pendingSync) {
+          return Center(
             child: SingleChildScrollView(
-              child: _EmptyState(
-                icon: Icons.leaderboard,
-                title: 'No rankings yet',
-                subtitle: 'Rankings appear when registered users add their full names.',
+              child: Column(
+                children: [
+                  const _EmptyState(
+                    icon: Icons.leaderboard,
+                    title: 'No rankings yet',
+                    subtitle: 'Rankings will appear once learners earn points from quizzes, assessments, or mock interviews.',
+                  ),
+                  TextButton(onPressed: _reload, child: const Text('Refresh')),
+                ],
               ),
             ),
           );
@@ -3772,23 +3782,28 @@ class _LeaderboardTabState extends State<_LeaderboardTab> {
                       ? 'Some saved results are waiting to sync.'
                       : 'Scores from registered Skillverse accounts.',
                 ),
-                trailing: pendingSync
-                    ? IconButton(
-                        tooltip: 'Retry syncing saved results',
-                        onPressed: _reload,
-                        icon: const Icon(Icons.refresh),
-                      )
-                    : null,
+                trailing: IconButton(
+                  tooltip: pendingSync
+                      ? 'Retry syncing saved results'
+                      : 'Refresh rankings',
+                  onPressed: _reload,
+                  icon: const Icon(Icons.refresh),
+                ),
               );
             }
             final entry = entries[index - 1];
             final rank = entry.rank;
             return Card(
               child: ListTile(
+                selected: entry.isYou,
+                selectedTileColor: Theme.of(context).colorScheme.primaryContainer,
                 leading: CircleAvatar(
-                  backgroundColor: rank == 1
-                      ? const Color(0xFFFFD54F)
-                      : _paleBlue,
+                  backgroundColor: switch (rank) {
+                    1 => const Color(0xFFFFD54F),
+                    2 => const Color(0xFFE0E0E0),
+                    3 => const Color(0xFFE8BA99),
+                    _ => _paleBlue,
+                  },
                   child: Text(rank?.toString() ?? '–'),
                 ),
                 title: Text(
@@ -4423,8 +4438,8 @@ Future<void> _showLocalStorageInfo(BuildContext context, AppStore store) async {
       const SizedBox(height: 8),
       Text(
         store.cloud == null
-            ? 'This build uses local accounts. Live rankings require Supabase configuration.'
-            : 'This build uses Supabase for cloud accounts and live rankings. A connection is required to sign in or refresh rankings.',
+            ? 'This build uses local accounts. Live rankings require a connected build.'
+            : 'This build uses Firebase for cloud accounts and live rankings. A connection is required to sign in or refresh rankings.',
       ),
     ],
   );

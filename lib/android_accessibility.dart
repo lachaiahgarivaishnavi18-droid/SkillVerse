@@ -143,16 +143,14 @@ String _authMessage(Object error, String fallback) {
   if (error is SocketException || error is TimeoutException) {
     return 'Check your internet connection and try again.';
   }
-  if (error is AuthException) {
+  if (error is FirebaseAuthException) {
     return switch (error.code) {
-      'invalid_credentials' => 'Check your email and password, then try again.',
-      'email_not_confirmed' =>
-        'Confirm your email using the link in your inbox, then sign in.',
-      'email_exists' || 'user_already_exists' =>
+      'invalid-credential' || 'wrong-password' || 'user-not-found' => 'Check your email and password, then try again.',
+      'email-already-in-use' =>
         'An account already uses this email. Try signing in.',
-      'over_email_send_rate_limit' || 'over_request_rate_limit' =>
+      'too-many-requests' =>
         'Too many attempts. Wait a moment and try again.',
-      'weak_password' => 'Choose a stronger password and try again.',
+      'weak-password' => 'Choose a stronger password and try again.',
       _ => fallback,
     };
   }
